@@ -5,6 +5,12 @@ from typing import Callable
 
 from prettytable import PrettyTable
 
+from valutatrade_hub.core.currencies import get_all_currencies
+from valutatrade_hub.core.exceptions import (
+    ApiRequestError,
+    CurrencyNotFoundError,
+    InsufficientFundsError,
+)
 from valutatrade_hub.core.usecases import (
     PortfolioService,
     RatesService,
@@ -37,6 +43,7 @@ class CLI:
             "buy": self.cmd_buy,
             "sell": self.cmd_sell,
             "get-rate": self.cmd_get_rate,
+            "currencies": self.cmd_currencies,
             "help": self.cmd_help,
             "exit": self.cmd_exit,
             "quit": self.cmd_exit,
@@ -68,6 +75,26 @@ class CLI:
                 i += 1
         return result
 
+    def _handle_currency_not_found(self, error: CurrencyNotFoundError) -> None:
+        """Обрабатывает ошибку неизвестной валюты."""
+        print(f"Ошибка: {error}")
+        print("\nСписок поддерживаемых валют:")
+        currencies = get_all_currencies()
+        for curr in currencies[:10]:
+            print(f"  - {curr.code}: {curr.name}")
+        if len(currencies) > 10:
+            print(f"  ... и ещё {len(currencies) - 10} валют")
+        print("\nИспользуйте команду 'currencies' для полного списка.")
+
+    def _handle_api_error(self, error: ApiRequestError) -> None:
+        """Обрабатывает ошибку API."""
+        print(f"Ошибка: {error}")
+        print("\nПопробуйте повторить запрос позже или проверьте подключение к сети.")
+
+    def _handle_insufficient_funds(self, error: InsufficientFundsError) -> None:
+        """Обрабатывает ошибку недостаточных средств."""
+        print(f"Ошибка: {error}")
+
     def cmd_register(self, args: list[str]) -> None:
         """Команда регистрации."""
         parsed = self.parse_args(args)
@@ -82,7 +109,7 @@ class CLI:
             print("Ошибка: укажите --password")
             return
 
-        success, message = self.user_service.register(username, password)
+        _, message = self.user_service.register(username, password)
         print(message)
 
     def cmd_login(self, args: list[str]) -> None:
@@ -99,12 +126,12 @@ class CLI:
             print("Ошибка: укажите --password")
             return
 
-        success, message = self.user_service.login(username, password)
+        _, message = self.user_service.login(username, password)
         print(message)
 
-    def cmd_logout(self, args: list[str]) -> None:
+    def cmd_logout(self, _args: list[str]) -> None:
         """Команда выхода из аккаунта."""
-        success, message = self.user_service.logout()
+        _, message = self.user_service.logout()
         print(message)
 
     def cmd_show_portfolio(self, args: list[str]) -> None:
@@ -112,8 +139,11 @@ class CLI:
         parsed = self.parse_args(args)
         base = parsed.get("base", "USD")
 
-        success, message = self.trading_service.show_portfolio(base)
-        print(message)
+        try:
+            _, message = self.trading_service.show_portfolio(base)
+            print(message)
+        except CurrencyNotFoundError as e:
+            self._handle_currency_not_found(e)
 
     def cmd_buy(self, args: list[str]) -> None:
         """Команда покупки валюты."""
@@ -135,8 +165,13 @@ class CLI:
             print("Ошибка: 'amount' должен быть числом")
             return
 
-        success, message = self.trading_service.buy(currency, amount)
-        print(message)
+        try:
+            _, message = self.trading_service.buy(currency, amount)
+            print(message)
+        except CurrencyNotFoundError as e:
+            self._handle_currency_not_found(e)
+        except ApiRequestError as e:
+            self._handle_api_error(e)
 
     def cmd_sell(self, args: list[str]) -> None:
         """Команда продажи валюты."""
@@ -158,8 +193,15 @@ class CLI:
             print("Ошибка: 'amount' должен быть числом")
             return
 
-        success, message = self.trading_service.sell(currency, amount)
-        print(message)
+        try:
+            _, message = self.trading_service.sell(currency, amount)
+            print(message)
+        except InsufficientFundsError as e:
+            self._handle_insufficient_funds(e)
+        except CurrencyNotFoundError as e:
+            self._handle_currency_not_found(e)
+        except ApiRequestError as e:
+            self._handle_api_error(e)
 
     def cmd_get_rate(self, args: list[str]) -> None:
         """Команда получения курса."""
@@ -175,10 +217,34 @@ class CLI:
             print("Ошибка: укажите --to")
             return
 
-        success, message = self.trading_service.get_rate(from_curr, to_curr)
-        print(message)
+        try:
+            _, message = self.trading_service.get_rate(from_curr, to_curr)
+            print(message)
+        except CurrencyNotFoundError as e:
+            self._handle_currency_not_found(e)
+        except ApiRequestError as e:
+            self._handle_api_error(e)
 
-    def cmd_help(self, args: list[str]) -> None:
+    def cmd_currencies(self, _args: list[str]) -> None:
+        """Показывает список поддерживаемых валют."""
+        currencies = get_all_currencies()
+
+        table = PrettyTable()
+        table.field_names = ["Код", "Название", "Тип", "Информация"]
+        table.align = "l"
+
+        for curr in currencies:
+            info = curr.get_display_info()
+            curr_type = "FIAT" if "[FIAT]" in info else "CRYPTO"
+            table.add_row([curr.code, curr.name, curr_type, info])
+
+        print("\n╔══════════════════════════════════════════════════════════════╗")
+        print("║              Поддерживаемые валюты                           ║")
+        print("╚══════════════════════════════════════════════════════════════╝\n")
+        print(table)
+        print()
+
+    def cmd_help(self, _args: list[str]) -> None:
         """Выводит справку по командам."""
         table = PrettyTable()
         table.field_names = ["Команда", "Описание", "Аргументы"]
@@ -216,6 +282,7 @@ class CLI:
                 "Получить курс обмена",
                 "--from <валюта> --to <валюта>",
             ),
+            ("currencies", "Показать список валют", ""),
             ("help", "Показать справку", ""),
             ("exit", "Выйти из приложения", ""),
         ]
@@ -236,7 +303,7 @@ class CLI:
         print("  > get-rate --from EUR --to USD")
         print()
 
-    def cmd_exit(self, args: list[str]) -> None:
+    def cmd_exit(self, _args: list[str]) -> None:
         """Выход из приложения."""
         print("До свидания!")
         self.running = False

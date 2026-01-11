@@ -6,6 +6,8 @@ import hashlib
 import secrets
 from datetime import datetime
 
+from valutatrade_hub.core.exceptions import InsufficientFundsError
+
 
 class User:
     """Класс пользователя системы"""
@@ -262,14 +264,16 @@ class Wallet:
             amount: Сумма снятия.
 
         Raises:
-            ValueError: Если сумма не положительная или превышает баланс.
+            ValueError: Если сумма не положительная.
+            InsufficientFundsError: Если сумма превышает баланс.
         """
         if not isinstance(amount, (int, float)) or amount <= 0:
             raise ValueError("Сумма снятия должна быть положительным числом")
         if amount > self._balance:
-            raise ValueError(
-                f"Недостаточно средств: доступно {self._balance:.4f} {self._currency_code}, "
-                f"требуется {amount:.4f} {self._currency_code}"
+            raise InsufficientFundsError(
+                available=self._balance,
+                required=amount,
+                code=self._currency_code,
             )
         self._balance -= amount
 

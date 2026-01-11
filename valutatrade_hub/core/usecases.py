@@ -4,23 +4,29 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from valutatrade_hub.core.currencies import get_currency, is_currency_known
+from valutatrade_hub.core.exceptions import (
+    ApiRequestError,
+    CurrencyNotFoundError,
+    InsufficientFundsError,
+)
 from valutatrade_hub.core.models import Portfolio, User
 from valutatrade_hub.core.utils import (
     get_rate_from_cache,
-    load_json,
-    save_json,
     validate_amount,
     validate_currency_code,
 )
+from valutatrade_hub.decorators import log_action
+from valutatrade_hub.infra.database import get_database
+from valutatrade_hub.infra.settings import get_settings
 
 
 class UserService:
-    """Сервис для работы с пользователями."""
-
-    USERS_FILE = "users.json"
+    """Сервис для работы с пользователями"""
 
     def __init__(self):
         self._current_user: User | None = None
+        self._db = get_database()
 
     @property
     def current_user(self) -> User | None:
@@ -30,20 +36,6 @@ class UserService:
     def is_logged_in(self) -> bool:
         """Проверяет, залогинен ли пользователь."""
         return self._current_user is not None
-
-    def _load_users(self) -> list[dict]:
-        """Загружает список пользователей."""
-        return load_json(self.USERS_FILE) or []
-
-    def _save_users(self, users: list[dict]) -> None:
-        """Сохраняет список пользователей."""
-        save_json(self.USERS_FILE, users)
-
-    def _get_next_user_id(self, users: list[dict]) -> int:
-        """Возвращает следующий ID пользователя."""
-        if not users:
-            return 1
-        return max(u["user_id"] for u in users) + 1
 
     def find_user_by_username(self, username: str) -> User | None:
         """
@@ -55,12 +47,12 @@ class UserService:
         Returns:
             Объект User или None.
         """
-        users = self._load_users()
-        for user_data in users:
-            if user_data["username"] == username:
-                return User.from_dict(user_data)
+        user_data = self._db.find_user(username)
+        if user_data:
+            return User.from_dict(user_data)
         return None
 
+    @log_action("REGISTER")
     def register(self, username: str, password: str) -> tuple[bool, str]:
         """
         Регистрирует нового пользователя.
@@ -86,8 +78,7 @@ class UserService:
             return False, f"Имя пользователя '{username}' уже занято"
 
         # Создание пользователя
-        users = self._load_users()
-        user_id = self._get_next_user_id(users)
+        user_id = self._db.get_next_user_id()
 
         try:
             user = User.create_new(user_id, username, password)
@@ -95,18 +86,18 @@ class UserService:
             return False, str(e)
 
         # Сохранение
-        users.append(user.to_dict())
-        self._save_users(users)
+        self._db.add_user(user.to_dict())
 
         # Создание пустого портфеля
-        portfolio_service = PortfolioService()
-        portfolio_service.create_portfolio(user_id)
+        portfolio = Portfolio(user_id=user_id)
+        self._db.save_portfolio(portfolio.to_dict())
 
         return True, (
             f"Пользователь '{username}' зарегистрирован (id={user_id}). "
             f"Войдите: login --username {username} --password ****"
         )
 
+    @log_action("LOGIN")
     def login(self, username: str, password: str) -> tuple[bool, str]:
         """
         Выполняет вход пользователя.
@@ -144,17 +135,10 @@ class UserService:
 
 
 class PortfolioService:
-    """Сервис для работы с портфелями."""
+    """Сервис для работы с портфелями"""
 
-    PORTFOLIOS_FILE = "portfolios.json"
-
-    def _load_portfolios(self) -> list[dict]:
-        """Загружает список портфелей."""
-        return load_json(self.PORTFOLIOS_FILE) or []
-
-    def _save_portfolios(self, portfolios: list[dict]) -> None:
-        """Сохраняет список портфелей."""
-        save_json(self.PORTFOLIOS_FILE, portfolios)
+    def __init__(self):
+        self._db = get_database()
 
     def create_portfolio(self, user_id: int) -> Portfolio:
         """
@@ -166,16 +150,12 @@ class PortfolioService:
         Returns:
             Созданный портфель.
         """
-        portfolios = self._load_portfolios()
-
-        # Проверяем, что портфель ещё не существует
-        for p in portfolios:
-            if p["user_id"] == user_id:
-                return Portfolio.from_dict(p)
+        existing = self._db.get_portfolio(user_id)
+        if existing:
+            return Portfolio.from_dict(existing)
 
         portfolio = Portfolio(user_id=user_id)
-        portfolios.append(portfolio.to_dict())
-        self._save_portfolios(portfolios)
+        self._db.save_portfolio(portfolio.to_dict())
         return portfolio
 
     def get_portfolio(self, user_id: int) -> Portfolio | None:
@@ -188,10 +168,9 @@ class PortfolioService:
         Returns:
             Портфель или None.
         """
-        portfolios = self._load_portfolios()
-        for p in portfolios:
-            if p["user_id"] == user_id:
-                return Portfolio.from_dict(p)
+        data = self._db.get_portfolio(user_id)
+        if data:
+            return Portfolio.from_dict(data)
         return None
 
     def save_portfolio(self, portfolio: Portfolio) -> None:
@@ -201,30 +180,15 @@ class PortfolioService:
         Args:
             portfolio: Портфель для сохранения.
         """
-        portfolios = self._load_portfolios()
-        for i, p in enumerate(portfolios):
-            if p["user_id"] == portfolio.user_id:
-                portfolios[i] = portfolio.to_dict()
-                self._save_portfolios(portfolios)
-                return
-
-        # Если не нашли - добавляем
-        portfolios.append(portfolio.to_dict())
-        self._save_portfolios(portfolios)
+        self._db.save_portfolio(portfolio.to_dict())
 
 
 class RatesService:
-    """Сервис для работы с курсами валют."""
+    """Сервис для работы с курсами валют"""
 
-    RATES_FILE = "rates.json"
-
-    def _load_rates(self) -> dict:
-        """Загружает курсы."""
-        return load_json(self.RATES_FILE) or {}
-
-    def _save_rates(self, rates: dict) -> None:
-        """Сохраняет курсы."""
-        save_json(self.RATES_FILE, rates)
+    def __init__(self):
+        self._db = get_database()
+        self._settings = get_settings()
 
     def get_rate(
         self, from_currency: str, to_currency: str
@@ -238,13 +202,27 @@ class RatesService:
 
         Returns:
             курс, время обновления или None.
+
+        Raises:
+            CurrencyNotFoundError: Если валюта не найдена.
+            ApiRequestError: Если не удалось получить курс.
         """
-        rates = self._load_rates()
-        return get_rate_from_cache(from_currency, to_currency, rates)
+        # Валидация валют через реестр
+        get_currency(from_currency)  # Бросает CurrencyNotFoundError
+        get_currency(to_currency)
+
+        rates = self._db.get_rates()
+        result = get_rate_from_cache(from_currency, to_currency, rates)
+
+        if not result:
+            # Пытаемся обновить курсы (заглушка)
+            raise ApiRequestError(f"Курс {from_currency}→{to_currency} недоступен")
+
+        return result
 
     def get_all_rates(self) -> dict:
         """Возвращает все курсы."""
-        return self._load_rates()
+        return self._db.get_rates()
 
     def is_currency_known(self, currency_code: str) -> bool:
         """
@@ -256,20 +234,11 @@ class RatesService:
         Returns:
             True, если валюта известна.
         """
-        currency_code = currency_code.upper()
-        if currency_code == "USD":
-            return True
-
-        rates = self._load_rates()
-        for key in rates:
-            if isinstance(rates[key], dict):
-                if currency_code in key.split("_"):
-                    return True
-        return False
+        return is_currency_known(currency_code)
 
 
 class TradingService:
-    """Сервис для торговых операций."""
+    """Сервис для торговых операций"""
 
     def __init__(
         self,
@@ -277,10 +246,10 @@ class TradingService:
         portfolio_service: PortfolioService,
         rates_service: RatesService,
     ):
-        """Инициализация сервиса."""
         self.user_service = user_service
         self.portfolio_service = portfolio_service
         self.rates_service = rates_service
+        self._settings = get_settings()
 
     def _require_login(self) -> tuple[bool, str] | None:
         """Проверяет, что пользователь залогинен."""
@@ -304,12 +273,12 @@ class TradingService:
 
         try:
             base_currency = validate_currency_code(base_currency)
+            # Проверяем через реестр валют
+            get_currency(base_currency)
+        except CurrencyNotFoundError:
+            return False, f"Неизвестная базовая валюта '{base_currency}'"
         except ValueError as e:
             return False, str(e)
-
-        # Проверяем, что базовая валюта известна
-        if not self.rates_service.is_currency_known(base_currency):
-            return False, f"Неизвестная базовая валюта '{base_currency}'"
 
         user = self.user_service.current_user
         portfolio = self.portfolio_service.get_portfolio(user.user_id)
@@ -325,10 +294,13 @@ class TradingService:
             if code == base_currency:
                 value_in_base = balance
             else:
-                rate_info = self.rates_service.get_rate(code, base_currency)
-                if rate_info:
-                    value_in_base = balance * rate_info[0]
-                else:
+                try:
+                    rate_info = self.rates_service.get_rate(code, base_currency)
+                    if rate_info:
+                        value_in_base = balance * rate_info[0]
+                    else:
+                        value_in_base = 0.0
+                except (CurrencyNotFoundError, ApiRequestError):
                     value_in_base = 0.0
 
             total += value_in_base
@@ -347,6 +319,7 @@ class TradingService:
 
         return True, "\n".join(lines)
 
+    @log_action("BUY")
     def buy(self, currency: str, amount: float | str) -> tuple[bool, str]:
         """
         Покупка валюты.
@@ -357,6 +330,9 @@ class TradingService:
 
         Returns:
             успех, сообщение.
+
+        Raises:
+            CurrencyNotFoundError: Если валюта не найдена.
         """
         login_check = self._require_login()
         if login_check:
@@ -368,12 +344,15 @@ class TradingService:
         except ValueError as e:
             return False, str(e)
 
-        # Получаем курс
-        rate_info = self.rates_service.get_rate(currency, "USD")
-        if not rate_info:
-            return False, f"Не удалось получить курс для {currency}→USD"
+        # Валидация через реестр валют (может бросить CurrencyNotFoundError)
+        get_currency(currency)
 
-        rate = rate_info[0]
+        # Получаем курс
+        try:
+            rate_info = self.rates_service.get_rate(currency, "USD")
+            rate = rate_info[0] if rate_info else 0
+        except ApiRequestError:
+            return False, f"Не удалось получить курс для {currency}→USD"
 
         user = self.user_service.current_user
         portfolio = self.portfolio_service.get_portfolio(user.user_id)
@@ -406,6 +385,7 @@ class TradingService:
 
         return True, "\n".join(lines)
 
+    @log_action("SELL")
     def sell(self, currency: str, amount: float | str) -> tuple[bool, str]:
         """
         Продажа валюты.
@@ -416,6 +396,10 @@ class TradingService:
 
         Returns:
             успех, сообщение.
+
+        Raises:
+            CurrencyNotFoundError: Если валюта не найдена.
+            InsufficientFundsError: Если недостаточно средств.
         """
         login_check = self._require_login()
         if login_check:
@@ -426,6 +410,9 @@ class TradingService:
             amount = validate_amount(amount)
         except ValueError as e:
             return False, str(e)
+
+        # Валидация через реестр валют (может бросить CurrencyNotFoundError)
+        get_currency(currency)
 
         user = self.user_service.current_user
         portfolio = self.portfolio_service.get_portfolio(user.user_id)
@@ -445,20 +432,24 @@ class TradingService:
 
         old_balance = wallet.balance
 
-        # Проверяем баланс и снимаем средства
-        try:
-            wallet.withdraw(amount)
-        except ValueError as e:
-            return False, str(e)
+        # Проверяем баланс
+        if amount > old_balance:
+            raise InsufficientFundsError(
+                available=old_balance,
+                required=amount,
+                code=currency,
+            )
 
+        # Снимаем средства
+        wallet.withdraw(amount)
         new_balance = wallet.balance
 
         # Получаем курс для оценки выручки
-        rate_info = self.rates_service.get_rate(currency, "USD")
-        if rate_info:
-            rate = rate_info[0]
+        try:
+            rate_info = self.rates_service.get_rate(currency, "USD")
+            rate = rate_info[0] if rate_info else 0
             revenue = amount * rate
-        else:
+        except ApiRequestError:
             rate = 0
             revenue = 0
 
@@ -484,6 +475,10 @@ class TradingService:
 
         Returns:
             успех, сообщение.
+
+        Raises:
+            CurrencyNotFoundError: Если валюта не найдена.
+            ApiRequestError: Если курс недоступен.
         """
         try:
             from_currency = validate_currency_code(from_currency)
@@ -491,9 +486,13 @@ class TradingService:
         except ValueError as e:
             return False, str(e)
 
+        # Валидация через реестр валют
+        get_currency(from_currency)
+        get_currency(to_currency)
+
         rate_info = self.rates_service.get_rate(from_currency, to_currency)
         if not rate_info:
-            return False, (
+            raise ApiRequestError(
                 f"Курс {from_currency}→{to_currency} недоступен. "
                 "Повторите попытку позже."
             )
