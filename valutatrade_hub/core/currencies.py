@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from valutatrade_hub.core.exceptions import CurrencyNotFoundError
+
 
 class Currency(ABC):
     """Абстрактный базовый класс валюты"""
@@ -141,7 +143,7 @@ def get_currency(code: str) -> Currency:
 
     code = code.strip().upper()
     if code not in _CURRENCY_REGISTRY:
-        raise ValueError("Валюта не найдена")
+        raise ValueError(code)
 
     return _CURRENCY_REGISTRY[code]
 
