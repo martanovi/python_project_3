@@ -71,7 +71,8 @@ class ParserConfig:
                 "EXCHANGERATE_API_KEY не установлен. "
                 "Установите переменную окружения EXCHANGERATE_API_KEY"
             )
-        return f"{self.EXCHANGERATE_API_URL}/{self.EXCHANGERATE_API_KEY}/latest/{self.BASE_CURRENCY}"
+        return (f"{self.EXCHANGERATE_API_URL}/{self.EXCHANGERATE_API_KEY}/latest/"
+                f"{self.BASE_CURRENCY}")
 
     def validate(self) -> list[str]:
         """Проверяет корректность конфигурации"""

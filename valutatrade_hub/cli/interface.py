@@ -253,7 +253,8 @@ class CLI:
             if result.coingecko_rates > 0:
                 print(f"INFO: Fetching from CoinGecko... OK ({result.coingecko_rates} rates)")
             if result.exchangerate_rates > 0:
-                print(f"INFO: Fetching from ExchangeRate-API... OK ({result.exchangerate_rates} rates)")
+                print("INFO: Fetching from ExchangeRate-API... OK "
+                f"({result.exchangerate_rates} rates)")
 
             for error in result.errors:
                 print(f"ERROR: {error}")
