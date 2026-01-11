@@ -317,7 +317,6 @@ class TradingService:
         if not portfolio or not portfolio.wallets:
             return True, f"Портфель пользователя '{user.username}' пуст."
 
-        rates = self.rates_service.get_all_rates()
         lines = [f"Портфель пользователя '{user.username}' (база: {base_currency}):"]
 
         total = 0.0
