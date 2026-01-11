@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import functools
-from datetime import datetime
 from typing import Any, Callable
 
 from valutatrade_hub.logging_config import get_logger
@@ -31,7 +30,6 @@ def log_action(
         def wrapper(*args, **kwargs) -> Any:
             logger = get_logger("valutatrade.actions")
             action = action_name or func.__name__.upper()
-            timestamp = datetime.now().isoformat()
 
             # Извлекаем параметры для логирования
             log_params = _extract_log_params(args, kwargs, func)

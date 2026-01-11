@@ -143,7 +143,7 @@ def get_currency(code: str) -> Currency:
 
     code = code.strip().upper()
     if code not in _CURRENCY_REGISTRY:
-        raise ValueError(code)
+        raise CurrencyNotFoundError(code)
 
     return _CURRENCY_REGISTRY[code]
 
