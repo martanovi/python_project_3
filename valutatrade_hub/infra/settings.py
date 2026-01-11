@@ -74,18 +74,15 @@ class SettingsLoader:
         if pyproject.exists():
             try:
                 import tomllib
-            except ImportError:
-                # Python < 3.11
-                try:
-                    import tomli as tomllib
-                except ImportError:
-                    return
 
-            with open(pyproject, "rb") as f:
-                data = tomllib.load(f)
-                if "tool" in data and "valutatrade" in data["tool"]:
-                    self._config.update(data["tool"]["valutatrade"])
-                    self._config_file = pyproject
+                with open(pyproject, "rb") as f:
+                    data = tomllib.load(f)
+                    if "tool" in data and "valutatrade" in data["tool"]:
+                        self._config.update(data["tool"]["valutatrade"])
+                        self._config_file = pyproject
+            except ImportError:
+                # Python < 3.11 - пропускаем чтение TOML
+                pass
 
     def get(self, key: str, default: Any = None) -> Any:
         """

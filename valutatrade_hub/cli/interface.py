@@ -17,6 +17,9 @@ from valutatrade_hub.core.usecases import (
     TradingService,
     UserService,
 )
+from valutatrade_hub.parser_service.config import get_parser_config
+from valutatrade_hub.parser_service.storage import RatesStorage
+from valutatrade_hub.parser_service.updater import RatesUpdater
 
 
 class CLI:
@@ -34,6 +37,11 @@ class CLI:
         )
         self.running = True
 
+        # Parser Service
+        self.parser_config = get_parser_config()
+        self.rates_storage = RatesStorage(self.parser_config)
+        self.rates_updater = RatesUpdater(self.parser_config, self.rates_storage)
+
         # команды
         self.commands: dict[str, Callable] = {
             "register": self.cmd_register,
@@ -43,6 +51,8 @@ class CLI:
             "buy": self.cmd_buy,
             "sell": self.cmd_sell,
             "get-rate": self.cmd_get_rate,
+            "update-rates": self.cmd_update_rates,
+            "show-rates": self.cmd_show_rates,
             "currencies": self.cmd_currencies,
             "help": self.cmd_help,
             "exit": self.cmd_exit,
@@ -225,6 +235,115 @@ class CLI:
         except ApiRequestError as e:
             self._handle_api_error(e)
 
+    def cmd_update_rates(self, args: list[str]) -> None:
+        """Команда обновления курсов валют."""
+        parsed = self.parse_args(args)
+        source = parsed.get("source", None)
+
+        # Валидация источника
+        if source and source.lower() not in ("coingecko", "exchangerate"):
+            print("Ошибка: --source должен быть 'coingecko' или 'exchangerate'")
+            return
+
+        print("INFO: Starting rates update...")
+
+        try:
+            result = self.rates_updater.run_update(source=source)
+
+            if result.coingecko_rates > 0:
+                print(f"INFO: Fetching from CoinGecko... OK ({result.coingecko_rates} rates)")
+            if result.exchangerate_rates > 0:
+                print(f"INFO: Fetching from ExchangeRate-API... OK ({result.exchangerate_rates} rates)")
+
+            for error in result.errors:
+                print(f"ERROR: {error}")
+
+            if result.success:
+                print(
+                    f"Update successful. Total rates updated: {result.total_rates}. "
+                    f"Last refresh: {result.last_refresh}"
+                )
+            else:
+                print("Update completed with errors. Check logs/actions.log for details.")
+
+        except ApiRequestError as e:
+            self._handle_api_error(e)
+
+    def cmd_show_rates(self, args: list[str]) -> None:
+        """Показывает актуальные курсы из кэша."""
+        parsed = self.parse_args(args)
+
+        currency_filter = parsed.get("currency", "").upper()
+        top_n = parsed.get("top", "")
+        base = parsed.get("base", "USD").upper()
+
+        # Загружаем кэш
+        cache = self.rates_storage.load_rates_cache()
+        pairs = cache.get("pairs", {})
+        last_refresh = cache.get("last_refresh", "N/A")
+
+        if not pairs:
+            print("Локальный кеш курсов пуст. Выполните 'update-rates', чтобы загрузить данные.")
+            return
+
+        # Фильтрация
+        filtered_pairs = {}
+        for pair_key, rate_data in pairs.items():
+            from_curr, to_curr = pair_key.split("_") if "_" in pair_key else (pair_key, "")
+
+            # Фильтр по валюте
+            if currency_filter and currency_filter not in (from_curr, to_curr):
+                continue
+
+            # Фильтр по базе
+            if base and to_curr != base:
+                continue
+
+            filtered_pairs[pair_key] = rate_data
+
+        if not filtered_pairs:
+            if currency_filter:
+                print(f"Курс для '{currency_filter}' не найден в кеше.")
+            else:
+                print("Нет курсов, соответствующих фильтрам.")
+            return
+
+        # Сортировка по курсу (для --top)
+        sorted_pairs = sorted(
+            filtered_pairs.items(),
+            key=lambda x: x[1].get("rate", 0),
+            reverse=True
+        )
+
+        # Ограничение количества
+        if top_n:
+            try:
+                limit = int(top_n)
+                sorted_pairs = sorted_pairs[:limit]
+            except ValueError:
+                print("Ошибка: --top должен быть числом")
+                return
+
+        # Вывод
+        print(f"Rates from cache (updated at {last_refresh}):")
+
+        table = PrettyTable()
+        table.field_names = ["Пара", "Курс", "Источник", "Обновлено"]
+        table.align = "l"
+
+        for pair_key, rate_data in sorted_pairs:
+            rate = rate_data.get("rate", 0)
+            source = rate_data.get("source", "unknown")
+            updated = rate_data.get("updated_at", "N/A")
+
+            # Форматируем время
+            if updated and "T" in updated:
+                updated = updated.split("T")[0] + " " + updated.split("T")[1][:8]
+
+            table.add_row([pair_key, f"{rate:.8f}", source, updated])
+
+        print(table)
+
     def cmd_currencies(self, _args: list[str]) -> None:
         """Показывает список поддерживаемых валют."""
         currencies = get_all_currencies()
@@ -282,6 +401,16 @@ class CLI:
                 "Получить курс обмена",
                 "--from <валюта> --to <валюта>",
             ),
+            (
+                "update-rates",
+                "Обновить курсы из API",
+                "[--source <coingecko|exchangerate>]",
+            ),
+            (
+                "show-rates",
+                "Показать курсы из кэша",
+                "[--currency <код>] [--top <N>] [--base <валюта>]",
+            ),
             ("currencies", "Показать список валют", ""),
             ("help", "Показать справку", ""),
             ("exit", "Выйти из приложения", ""),
@@ -301,6 +430,8 @@ class CLI:
         print("  > sell --currency BTC --amount 0.01")
         print("  > show-portfolio --base USD")
         print("  > get-rate --from EUR --to USD")
+        print("  > update-rates")
+        print("  > show-rates --top 5")
         print()
 
     def cmd_exit(self, _args: list[str]) -> None:

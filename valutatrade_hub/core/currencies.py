@@ -42,7 +42,7 @@ class Currency(ABC):
         Returns:
             Форматированная строка с информацией о валюте.
         """
-        pass
+        raise NotImplementedError
 
 
 class FiatCurrency(Currency):
@@ -98,8 +98,6 @@ _CURRENCY_REGISTRY: dict[str, Currency] = {}
 
 def _init_registry() -> None:
     """Инициализирует реестр валют предустановленными значениями."""
-    global _CURRENCY_REGISTRY
-
     # Фиатные валюты
     fiat_currencies = [
         FiatCurrency("US Dollar", "USD", "United States"),

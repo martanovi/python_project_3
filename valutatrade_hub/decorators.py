@@ -69,7 +69,7 @@ def log_action(
     return decorator
 
 
-def _extract_log_params(args: tuple, kwargs: dict, func: Callable) -> dict:
+def _extract_log_params(args: tuple, kwargs: dict, _func: Callable) -> dict:
     """Извлекает параметры для логирования из аргументов функции."""
     params = {}
 
