@@ -1,0 +1,29 @@
+[tool.poetry]
+name = "finalproject-novikova-group11"
+version = "0.1.0"
+description = "Платформа для отслеживания и симуляции торговли валютами"
+authors = ["Marta Novikova <martanovi96@gmail.com>"]
+readme = "README.md"
+packages = [{include = "valutatrade_hub"}]
+
+[tool.poetry.dependencies]
+python = "^3.12"
+prettytable = "^3.17.0"
+
+[tool.poetry.group.dev.dependencies]
+ruff = "^0.14.11"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry.scripts]
+project = "main:main"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = []
